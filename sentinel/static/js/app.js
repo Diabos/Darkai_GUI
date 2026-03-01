@@ -209,6 +209,7 @@ function generateColors(n, alpha = 1) {
 async function loadSites() {
     const cat = document.getElementById('filter-category')?.value || '';
     const threats = document.getElementById('filter-threats')?.checked;
+    const minScore = document.getElementById('filter-score')?.value || '';
     let url = '/api/sites?limit=500';
     if (cat) url += `&category=${encodeURIComponent(cat)}`;
     if (threats) url += '&threats=true';
@@ -216,9 +217,16 @@ async function loadSites() {
     const data = await api(url);
     if (!data) return;
 
+    // Client-side score filter
+    let sites = data.sites;
+    if (minScore) {
+        const threshold = parseFloat(minScore);
+        sites = sites.filter(s => s.score >= threshold);
+    }
+
     const tbody = document.querySelector('#table-sites tbody');
     tbody.innerHTML = '';
-    data.sites.forEach((s, i) => {
+    sites.forEach((s, i) => {
         const tr = document.createElement('tr');
         tr.style.cursor = 'pointer';
         tr.onclick = () => openSiteDetail(s.url);
@@ -232,7 +240,7 @@ async function loadSites() {
             <td>${s.score.toFixed(2)}</td>
             <td>${badge}</td>
             <td>${s.scanned_at || ''}</td>
-            <td><button class="btn btn-sm" onclick="event.stopPropagation();openSiteDetail('${esc(s.url)}')">Details</button></td>
+            <td><button class="btn btn-sm" onclick="event.stopPropagation();openSiteDetail('${escJs(s.url)}')">Details</button></td>
         `;
         tbody.appendChild(tr);
     });
@@ -257,8 +265,7 @@ async function openSiteDetail(url) {
     const data = await api(`/api/sites/${encodeURIComponent(url)}`);
     if (!data) return;
 
-    const hashMd5 = await md5Hash(url);
-    const screenshotUrl = `/api/screenshot/${hashMd5}`;
+    const screenshotUrl = `/api/screenshot-by-url?url=${encodeURIComponent(url)}`;
 
     let html = `<h3>Site Detail</h3>`;
     html += detailRow('URL', url);
@@ -334,18 +341,34 @@ async function loadThreats() {
     const data = await api('/api/threats');
     if (!data) return;
 
+    const catFilter = document.getElementById('filter-threat-cat')?.value || '';
+    const scoreFilter = document.getElementById('filter-threat-score')?.value || '';
+
+    // Populate threat category filter
+    const catSel = document.getElementById('filter-threat-cat');
+    if (catSel && catSel.options.length <= 1) {
+        const cats = [...new Set(data.threats.map(t => t.category))];
+        cats.forEach(c => {
+            catSel.innerHTML += `<option value="${esc(c)}">${esc(c)}</option>`;
+        });
+    }
+
+    let threats = data.threats;
+    if (catFilter) threats = threats.filter(t => t.category === catFilter);
+    if (scoreFilter) threats = threats.filter(t => t.score >= parseFloat(scoreFilter));
+
     const grid = document.getElementById('threat-list');
-    if (!data.threats.length) {
+    if (!threats.length) {
         grid.innerHTML = '<div class="empty-state">No threats detected yet. The crawler is working...</div>';
         return;
     }
 
     grid.innerHTML = '';
-    data.threats.forEach(t => {
+    threats.forEach(t => {
         grid.innerHTML += `
-            <div class="threat-card" onclick="openSiteDetail('${esc(t.url)}')">
+            <div class="threat-card" onclick="openSiteDetail('${escJs(t.url)}')">
                 <span class="t-score">${(t.score * 100).toFixed(0)}%</span>
-                <div class="t-cat">⚠️ ${esc(t.category)}</div>
+                <div class="t-cat">${esc(t.category)}</div>
                 <div class="t-url">${esc(t.url)}</div>
                 <div class="t-time">${t.scanned_at || ''}</div>
             </div>
@@ -358,15 +381,26 @@ async function loadThreats() {
 // ──────────────────────────────────────────
 
 async function loadLeaks() {
-    const data = await api('/api/leaks');
+    const leakType = document.getElementById('filter-leak-type')?.value || '';
+    let leakUrl = '/api/leaks';
+    if (leakType) leakUrl += `?type=${encodeURIComponent(leakType)}`;
+    const data = await api(leakUrl);
     if (!data) return;
 
     // Summary badges
     const summary = document.getElementById('leak-summary');
     summary.innerHTML = '';
     Object.entries(data.summary || {}).forEach(([type, count]) => {
-        summary.innerHTML += `<span class="leak-badge">${esc(type)}: ${count}</span>`;
+        summary.innerHTML += `<span class="leak-badge" style="cursor:pointer" onclick="document.getElementById('filter-leak-type').value='${escJs(type)}';loadLeaks()">${esc(type)}: ${count}</span>`;
     });
+
+    // Populate leak type filter
+    const typeSel = document.getElementById('filter-leak-type');
+    if (typeSel && typeSel.options.length <= 1 && data.summary) {
+        Object.keys(data.summary).forEach(t => {
+            typeSel.innerHTML += `<option value="${esc(t)}">${esc(t)}</option>`;
+        });
+    }
 
     // Table
     const tbody = document.querySelector('#table-leaks tbody');
@@ -453,15 +487,19 @@ async function loadGraph() {
         return;
     }
 
-    const nodes = new vis.DataSet(data.nodes.map(n => ({
-        id: n.id,
-        label: new URL(n.id).hostname.replace('.onion', ''),
-        color: n.is_threat ? '#ff4757' : n.scanned ? '#2ed573' : '#555577',
-        font: {color: '#e0e0f0', size: 11},
-        shape: n.is_threat ? 'diamond' : 'dot',
-        size: n.is_threat ? 18 : 12,
-        title: `${n.id}\n${n.category}${n.is_threat ? ' ⚠️ THREAT' : ''}`,
-    })));
+    const nodes = new vis.DataSet(data.nodes.map(n => {
+        let label;
+        try { label = new URL(n.id).hostname.replace('.onion', ''); } catch { label = n.id.slice(0, 20); }
+        return {
+            id: n.id,
+            label,
+            color: n.is_threat ? '#ff4757' : n.scanned ? '#2ed573' : '#555577',
+            font: {color: '#e0e0f0', size: 11},
+            shape: n.is_threat ? 'diamond' : 'dot',
+            size: n.is_threat ? 18 : 12,
+            title: `${n.id}\n${n.category}${n.is_threat ? ' THREAT' : ''}`,
+        };
+    }));
 
     const edges = new vis.DataSet(data.edges.map((e, i) => ({
         id: i,
@@ -480,6 +518,28 @@ async function loadGraph() {
         },
         interaction: {hover: true, tooltipDelay: 200},
     });
+}
+
+// ──────────────────────────────────────────
+//  Purge Data
+// ──────────────────────────────────────────
+
+async function purgeAllData() {
+    if (!confirm('WARNING: This will permanently delete ALL crawl data (sites, leaks, screenshots, queue, alerts).\n\nAre you sure?')) return;
+    if (!confirm('This CANNOT be undone. Proceed?')) return;
+    const el = document.getElementById('purge-result');
+    el.textContent = 'Purging...';
+    el.style.color = 'var(--warning)';
+    const result = await apiPost('/api/data/purge', {});
+    if (result?.status === 'purged') {
+        el.textContent = 'All data purged successfully.';
+        el.style.color = 'var(--success)';
+        await refreshStatus();
+        await loadOverview();
+    } else {
+        el.textContent = `Error: ${result?.error || 'Purge failed'}`;
+        el.style.color = 'var(--danger)';
+    }
 }
 
 // ──────────────────────────────────────────
@@ -521,9 +581,9 @@ async function loadAlerts() {
     channels.innerHTML = '';
 
     const chList = [
-        {name: 'Discord', icon: '💬', key: 'discord'},
-        {name: 'Slack', icon: '📨', key: 'slack'},
-        {name: 'Email', icon: '📧', key: 'email'},
+        {name: 'Discord', icon: 'D', key: 'discord'},
+        {name: 'Slack', icon: 'S', key: 'slack'},
+        {name: 'Email', icon: '@', key: 'email'},
     ];
 
     chList.forEach(ch => {
@@ -556,8 +616,8 @@ async function submitURL() {
     if (!url) return;
     const result = await apiPost('/api/scan/submit', {url});
     document.getElementById('submit-result').textContent = result?.status === 'queued'
-        ? `✅ ${url} added to scan queue!`
-        : `❌ ${result?.error || 'Failed'}`;
+        ? `${url} added to scan queue!`
+        : `${result?.error || 'Failed'}`;
     input.value = '';
 }
 
@@ -568,6 +628,38 @@ async function submitURL() {
 function exportJSON() { window.open('/api/export/json', '_blank'); }
 function exportCSV() { window.open('/api/export/csv', '_blank'); }
 
+async function submitURLFromOverview() {
+    const input = document.getElementById('overview-submit-url');
+    const url = input.value.trim();
+    if (!url) return;
+    const result = await apiPost('/api/scan/submit', {url});
+    const el = document.getElementById('overview-submit-result');
+    el.textContent = result?.status === 'queued'
+        ? `${url} added to scan queue!`
+        : `${result?.error || 'Failed'}`;
+    el.style.color = result?.status === 'queued' ? 'var(--success)' : 'var(--danger)';
+    input.value = '';
+}
+
+function filterSitesTable() {
+    const q = (document.getElementById('filter-search')?.value || '').toLowerCase();
+    const rows = document.querySelectorAll('#table-sites tbody tr');
+    rows.forEach(tr => {
+        const url = tr.children[1]?.textContent?.toLowerCase() || '';
+        const cat = tr.children[2]?.textContent?.toLowerCase() || '';
+        tr.style.display = (url.includes(q) || cat.includes(q)) ? '' : 'none';
+    });
+}
+
+function filterLeaksTable() {
+    const q = (document.getElementById('filter-leak-search')?.value || '').toLowerCase();
+    const rows = document.querySelectorAll('#table-leaks tbody tr');
+    rows.forEach(tr => {
+        const text = tr.textContent?.toLowerCase() || '';
+        tr.style.display = text.includes(q) ? '' : 'none';
+    });
+}
+
 // ──────────────────────────────────────────
 //  Utils
 // ──────────────────────────────────────────
@@ -577,6 +669,11 @@ function esc(str) {
     const div = document.createElement('div');
     div.textContent = str;
     return div.innerHTML;
+}
+
+function escJs(str) {
+    // Escape for safe use inside JS single-quoted strings in HTML attributes
+    return esc(str).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
 // ──────────────────────────────────────────

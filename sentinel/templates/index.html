@@ -1,9 +1,9 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>DarkAI — Dark Web Intelligence Dashboard</title>
+    <title>DarkAI — Shadow Intelligence Dashboard</title>
     <link rel="stylesheet" href="/static/css/style.css">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/vis-network@9.1.6/standalone/umd/vis-network.min.js"></script>
@@ -12,26 +12,39 @@
     <!-- ─── SIDEBAR ─── -->
     <nav id="sidebar">
         <div class="sidebar-brand">
-            <div class="brand-icon">🕵️</div>
+            <div class="brand-icon">
+                <svg viewBox="0 0 64 64" width="48" height="48" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <circle cx="32" cy="32" r="28" stroke="#8b5cf6" stroke-width="2" opacity="0.3"/>
+                    <circle cx="32" cy="32" r="20" stroke="#c4b5fd" stroke-width="1.5" opacity="0.2"/>
+                    <path d="M10 32 C10 32, 20 16, 32 16 C44 16, 54 32, 54 32 C54 32, 44 48, 32 48 C20 48, 10 32, 10 32Z" stroke="#8b5cf6" stroke-width="2.5" fill="rgba(139,92,246,0.06)"/>
+                    <circle cx="32" cy="32" r="8" fill="#8b5cf6" opacity="0.9"/>
+                    <circle cx="32" cy="32" r="3" fill="#0c0a14"/>
+                    <circle cx="34" cy="30" r="1.5" fill="rgba(196,181,253,0.6)"/>
+                    <line x1="4" y1="32" x2="14" y2="32" stroke="#8b5cf6" stroke-width="1" opacity="0.4"/>
+                    <line x1="50" y1="32" x2="60" y2="32" stroke="#8b5cf6" stroke-width="1" opacity="0.4"/>
+                    <line x1="32" y1="4" x2="32" y2="14" stroke="#8b5cf6" stroke-width="1" opacity="0.2"/>
+                    <line x1="32" y1="50" x2="32" y2="60" stroke="#8b5cf6" stroke-width="1" opacity="0.2"/>
+                </svg>
+            </div>
             <h1>DarkAI</h1>
-            <span class="brand-sub">Intelligence Platform</span>
+            <span class="brand-sub">Shadow Intelligence</span>
         </div>
         <ul class="nav-links">
-            <li><a href="#" data-page="overview" class="active"><span class="nav-icon">📊</span> Overview</a></li>
-            <li><a href="#" data-page="sites"><span class="nav-icon">🌐</span> Sites</a></li>
-            <li><a href="#" data-page="threats"><span class="nav-icon">⚠️</span> Threats</a></li>
-            <li><a href="#" data-page="leaks"><span class="nav-icon">🔓</span> Data Leaks</a></li>
-            <li><a href="#" data-page="keywords"><span class="nav-icon">🔍</span> Keywords</a></li>
-            <li><a href="#" data-page="graph"><span class="nav-icon">🕸️</span> Link Graph</a></li>
-            <li><a href="#" data-page="search"><span class="nav-icon">🔎</span> Search</a></li>
-            <li><a href="#" data-page="alerts"><span class="nav-icon">🔔</span> Alerts</a></li>
+            <li><a href="#" data-page="overview" class="active"><span class="nav-icon nav-dot"></span> Overview</a></li>
+            <li><a href="#" data-page="sites"><span class="nav-icon nav-dot"></span> Sites</a></li>
+            <li><a href="#" data-page="threats"><span class="nav-icon nav-dot dot-danger"></span> Threats</a></li>
+            <li><a href="#" data-page="leaks"><span class="nav-icon nav-dot dot-leak"></span> Data Leaks</a></li>
+            <li><a href="#" data-page="keywords"><span class="nav-icon nav-dot"></span> Keywords</a></li>
+            <li><a href="#" data-page="graph"><span class="nav-icon nav-dot"></span> Link Graph</a></li>
+            <li><a href="#" data-page="search"><span class="nav-icon nav-dot"></span> Search</a></li>
+            <li><a href="#" data-page="alerts"><span class="nav-icon nav-dot dot-warning"></span> Alerts</a></li>
         </ul>
         <div class="sidebar-footer">
             <div class="export-btns">
-                <button onclick="exportJSON()" class="btn btn-sm">📥 JSON</button>
-                <button onclick="exportCSV()" class="btn btn-sm">📄 CSV</button>
+                <button onclick="exportJSON()" class="btn btn-sm">JSON</button>
+                <button onclick="exportCSV()" class="btn btn-sm">CSV</button>
             </div>
-            <p class="credit">Created by Ansh</p>
+            <p class="credit">Developed by <strong>Ansh</strong></p>
         </div>
     </nav>
 
@@ -55,35 +68,29 @@
 
         <!-- ═══ PAGE: Overview ═══ -->
         <section id="page-overview" class="page active">
-            <h2>Dashboard Overview</h2>
+            <h2>Shadow Overview</h2>
             <div class="stats-grid">
                 <div class="stat-card" id="stat-total">
-                    <div class="stat-icon">🌐</div>
                     <div class="stat-value" id="val-total">0</div>
                     <div class="stat-label">Sites Scanned</div>
                 </div>
                 <div class="stat-card threat" id="stat-threats">
-                    <div class="stat-icon">⚠️</div>
                     <div class="stat-value" id="val-threats">0</div>
                     <div class="stat-label">Threats</div>
                 </div>
                 <div class="stat-card safe" id="stat-safe">
-                    <div class="stat-icon">✅</div>
                     <div class="stat-value" id="val-safe">0</div>
                     <div class="stat-label">Safe Sites</div>
                 </div>
                 <div class="stat-card leak" id="stat-leaks">
-                    <div class="stat-icon">🔓</div>
                     <div class="stat-value" id="val-leaks">0</div>
                     <div class="stat-label">Data Leaks</div>
                 </div>
                 <div class="stat-card" id="stat-keywords">
-                    <div class="stat-icon">🔍</div>
                     <div class="stat-value" id="val-keywords">0</div>
                     <div class="stat-label">Keyword Hits</div>
                 </div>
                 <div class="stat-card" id="stat-queue">
-                    <div class="stat-icon">📋</div>
                     <div class="stat-value" id="val-queue">0</div>
                     <div class="stat-label">Queue Pending</div>
                 </div>
@@ -118,14 +125,33 @@
                     <tbody></tbody>
                 </table>
             </div>
+
+            <!-- Submit custom .onion URL -->
+            <div class="card submit-card">
+                <h3>Submit Custom .onion URL</h3>
+                <p class="small" style="margin-bottom:12px;margin-top:0">Add any .onion URL to the crawl queue — no need to edit config files.</p>
+                <div class="controls">
+                    <input type="text" id="overview-submit-url" placeholder="http://example.onion" class="input" style="flex:1"
+                           onkeydown="if(event.key==='Enter')submitURLFromOverview()">
+                    <button onclick="submitURLFromOverview()" class="btn btn-primary">Add to Queue</button>
+                </div>
+                <p id="overview-submit-result" class="small"></p>
+            </div>
         </section>
 
         <!-- ═══ PAGE: Sites ═══ -->
         <section id="page-sites" class="page">
             <h2>Scanned Sites</h2>
             <div class="controls">
+                <input type="text" id="filter-search" placeholder="Search URLs..." class="input" oninput="filterSitesTable()">
                 <select id="filter-category" onchange="loadSites()">
                     <option value="">All Categories</option>
+                </select>
+                <select id="filter-score" onchange="loadSites()">
+                    <option value="">Any Score</option>
+                    <option value="0.8">≥ 0.80 (High)</option>
+                    <option value="0.6">≥ 0.60 (Medium+)</option>
+                    <option value="0.4">≥ 0.40 (Low+)</option>
                 </select>
                 <label><input type="checkbox" id="filter-threats" onchange="loadSites()"> Threats only</label>
                 <button onclick="loadSites()" class="btn">Refresh</button>
@@ -148,13 +174,30 @@
 
         <!-- ═══ PAGE: Threats ═══ -->
         <section id="page-threats" class="page">
-            <h2>⚠️ Threat Intelligence</h2>
+            <h2>Threat Intelligence</h2>
+            <div class="controls">
+                <select id="filter-threat-cat" onchange="loadThreats()">
+                    <option value="">All Threat Types</option>
+                </select>
+                <select id="filter-threat-score" onchange="loadThreats()">
+                    <option value="">Any Confidence</option>
+                    <option value="0.9">≥ 90%</option>
+                    <option value="0.7">≥ 70%</option>
+                    <option value="0.5">≥ 50%</option>
+                </select>
+            </div>
             <div id="threat-list" class="threat-grid"></div>
         </section>
 
         <!-- ═══ PAGE: Leaks ═══ -->
         <section id="page-leaks" class="page">
-            <h2>🔓 Data Leak Detection</h2>
+            <h2>Data Leak Detection</h2>
+            <div class="controls">
+                <select id="filter-leak-type" onchange="loadLeaks()">
+                    <option value="">All Leak Types</option>
+                </select>
+                <input type="text" id="filter-leak-search" placeholder="Search leak values..." class="input" oninput="filterLeaksTable()">
+            </div>
             <div class="leak-summary" id="leak-summary"></div>
             <table id="table-leaks" class="data-table">
                 <thead>
@@ -166,7 +209,7 @@
 
         <!-- ═══ PAGE: Keywords ═══ -->
         <section id="page-keywords" class="page">
-            <h2>🔍 Keyword Monitoring</h2>
+            <h2>Keyword Monitoring</h2>
             <div class="controls">
                 <input type="text" id="new-keyword" placeholder="Enter keyword to monitor..." class="input">
                 <button onclick="addKeyword()" class="btn btn-primary">+ Add Keyword</button>
@@ -185,7 +228,7 @@
 
         <!-- ═══ PAGE: Link Graph ═══ -->
         <section id="page-graph" class="page">
-            <h2>🕸️ Link Graph Visualization</h2>
+            <h2>Link Graph</h2>
             <div class="graph-controls">
                 <button onclick="loadGraph()" class="btn">Reload Graph</button>
                 <span class="graph-legend">
@@ -199,7 +242,7 @@
 
         <!-- ═══ PAGE: Search ═══ -->
         <section id="page-search" class="page">
-            <h2>🔎 Search Intelligence</h2>
+            <h2>Search</h2>
             <div class="search-bar">
                 <input type="text" id="search-input" placeholder="Search URLs, content, leaks..." class="input input-lg"
                        onkeydown="if(event.key==='Enter')doSearch()">
@@ -210,7 +253,7 @@
 
         <!-- ═══ PAGE: Alerts ═══ -->
         <section id="page-alerts" class="page">
-            <h2>🔔 Alert Configuration</h2>
+            <h2>Alerts</h2>
             <div class="alert-channels" id="alert-channels"></div>
             <div class="card">
                 <h3>Submit URL for Scanning</h3>
@@ -224,6 +267,12 @@
                 <h3>Alert History</h3>
                 <div id="alert-history"></div>
             </div>
+            <div class="card" style="border-color:var(--danger)">
+                <h3 style="color:var(--danger)">Danger Zone</h3>
+                <p class="small" style="margin-bottom:12px;margin-top:0">Permanently delete <strong>all</strong> crawl data — sites, leaks, keywords, screenshots, queue, and alert history. This cannot be undone.</p>
+                <button onclick="purgeAllData()" class="btn btn-danger">Purge All Data</button>
+                <p id="purge-result" class="small"></p>
+            </div>
         </section>
 
         <!-- ═══ Site Detail Modal ═══ -->
@@ -236,5 +285,8 @@
     </main>
 
     <script src="/static/js/app.js"></script>
+    <footer style="position:fixed;bottom:0;left:var(--sidebar-width,240px);right:0;text-align:center;padding:6px;font-size:11px;color:#555577;background:var(--bg-primary);border-top:1px solid var(--border);z-index:40">
+        Developed by <strong style="color:var(--accent-light)">Ansh</strong> — DarkAI Shadow Intelligence
+    </footer>
 </body>
 </html>

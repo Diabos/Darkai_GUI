@@ -16,6 +16,8 @@ import hashlib
 import random
 import logging
 import sqlite3
+import json
+import requests
 from datetime import datetime
 from urllib.parse import urljoin, urlparse, urlunparse
 from collections import defaultdict
@@ -54,6 +56,7 @@ IDLE_RETRIES = int(os.getenv("IDLE_RETRIES", "3"))
 IDLE_WAIT    = int(os.getenv("IDLE_WAIT", "15"))
 CRAWL_DELAY  = int(os.getenv("CRAWL_DELAY", "5"))
 SEED_URL     = os.getenv("SEED_URL", "").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 MIN_CONFIDENCE = float(os.getenv("MIN_CONFIDENCE", "0.20"))
 MAX_RETRIES  = int(os.getenv("MAX_RETRIES", "2"))
 MAX_CONSEC_FAIL = int(os.getenv("MAX_CONSEC_FAIL", "10"))
@@ -319,11 +322,82 @@ SAFE_LABELS = [
 ALL_LABELS = THREAT_LABELS + SAFE_LABELS
 
 
-def analyze_text(text):
+# ---------------- GEMINI AI CLASSIFICATION ----------------
+def classify_with_gemini(text, url=""):
+    """Classify page text using Google Gemini API.
+    Returns (category, score, is_threat) or None on failure.
+    """
+    if not GEMINI_API_KEY:
+        return None
+
+    labels_str = ", ".join(ALL_LABELS)
+    prompt = (
+        f"You are a dark web content classifier. Classify the following webpage "
+        f"into exactly ONE of these categories:\n{labels_str}\n\n"
+        f"URL: {url}\n"
+        f"Page text (first 2000 chars):\n{text[:2000]}\n\n"
+        f"Respond ONLY with a JSON object like: "
+        f'{{"category": "<chosen category>", "confidence": <0.0-1.0>}}\n'
+        f"Do not add any other text."
+    )
+
+    try:
+        resp = requests.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}",
+            headers={"Content-Type": "application/json"},
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "temperature": 0.1,
+                    "maxOutputTokens": 100,
+                },
+            },
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+        raw = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        # Strip markdown code fences if present
+        if raw.startswith("```"):
+            raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+
+        result = json.loads(raw)
+        cat = result.get("category", "")
+        conf = float(result.get("confidence", 0.0))
+
+        if cat not in ALL_LABELS:
+            # Try fuzzy match — find closest label
+            cat_lower = cat.lower()
+            for label in ALL_LABELS:
+                if label.lower() == cat_lower or label.lower() in cat_lower:
+                    cat = label
+                    break
+            else:
+                log.warning(f"Gemini returned unknown category: {cat}")
+                return None
+
+        conf = round(min(max(conf, 0.0), 1.0), 2)
+        is_threat = cat in THREAT_LABELS
+        log.info(f"Gemini classification: {cat} ({conf:.0%}) — threat={is_threat}")
+        return cat, conf, is_threat
+
+    except Exception as e:
+        log.warning(f"Gemini API call failed, falling back to local model: {e}")
+        return None
+
+
+def analyze_text(text, url=""):
     text = text.strip()
     if len(text) < 20:
         return "Unknown", 0.0, False
 
+    # Try Gemini AI first (more accurate)
+    gemini_result = classify_with_gemini(text, url)
+    if gemini_result is not None:
+        return gemini_result
+
+    # Fallback: local zero-shot model
     result = classifier(text[:1024], ALL_LABELS)
     category = result["labels"][0]
     score = round(result["scores"][0], 2)
@@ -514,10 +588,12 @@ def print_summary(conn, session_id=None):
     BAR_EMPTY    = "\u2591"
     THREAT_HEADER = f"{ICON_WARN}  THREATS DETECTED  {ICON_WARN}"
 
+    TITLE = "D A R K A I   \u2014   C R A W L   S U M M A R Y"
+
     out = []
     out.append(f"\n\n{LINE}")
     out.append(f"{'':^{W}}")
-    out.append(f"{'D A R K A I   \u2014   C R A W L   S U M M A R Y':^{W}}")
+    out.append(f"{TITLE:^{W}}")
     out.append(f"{'':^{W}}")
     out.append(LINE)
 
@@ -643,6 +719,94 @@ def print_summary(conn, session_id=None):
             pass
 
 
+# ---------------- SINGLE URL PIPELINE ----------------
+def process_single_url(conn, driver, url, depth):
+    """
+    Process one URL through the full crawl pipeline:
+    load -> screenshot -> OCR -> classify -> leaks -> keywords -> change detect -> alerts -> links.
+    Marks the URL as 'visited' on success and commits.
+    Returns (category, score, is_threat, new_links, leaks_found, kw_hits).
+    Raises on failure -- caller is responsible for marking the URL as failed.
+    """
+    c = conn.cursor()
+
+    driver.set_page_load_timeout(60)
+    driver.get(url)
+    WebDriverWait(driver, 20).until(
+        EC.presence_of_element_located((By.TAG_NAME, "body"))
+    )
+
+    url_hash = hashlib.md5(url.encode()).hexdigest()[:12]
+    screenshot = os.path.join(DATA_DIR, f"page_{url_hash}.png")
+    driver.save_screenshot(screenshot)
+
+    # OCR + Classification
+    text = " ".join(ocr.readtext(screenshot, detail=0))
+    category, score, threat = analyze_text(text, url)
+
+    c.execute(
+        "INSERT OR REPLACE INTO sites VALUES (?, ?, ?, ?, datetime('now'))",
+        (url, category, score, int(threat)),
+    )
+
+    # Get HTML for deeper analysis
+    html_source = ""
+    try:
+        html_source = driver.page_source
+    except Exception:
+        pass
+
+    # Extract visible text from HTML (richer than OCR)
+    page_text = text
+    if html_source:
+        try:
+            soup_text = BeautifulSoup(html_source, "html.parser")
+            visible_text = soup_text.get_text(separator=" ", strip=True)
+            if len(visible_text) > len(text):
+                page_text = visible_text
+        except Exception:
+            pass
+
+    # ── Data Leak Detection ──
+    leaks_found = process_leaks(conn, url, page_text)
+
+    # ── Keyword Monitoring ──
+    kw_hits = process_keywords(conn, url, page_text)
+
+    # ── Content Change Detection ──
+    check_content_change(conn, url, page_text, html_source)
+
+    # ── Threat Alerts ──
+    if threat and alerts.has_any_channel():
+        channels = alerts.alert_threat(url, category, score)
+        log_alert(conn, "threat", f"{category} ({score:.0%})", url, channels)
+
+    # ── Link Extraction ──
+    new_links = 0
+    if MAX_DEPTH == 0 or depth < MAX_DEPTH:
+        soup = BeautifulSoup(html_source or driver.page_source, "html.parser")
+        for a in soup.find_all("a", href=True):
+            new_url = normalize_url(urljoin(url, a["href"]))
+            parsed = urlparse(new_url)
+
+            if parsed.scheme.lower() in ALLOWED_SCHEMES and is_onion(parsed.netloc):
+                c.execute(
+                    "INSERT OR IGNORE INTO link_graph (source_url, target_url) VALUES (?, ?)",
+                    (url, new_url),
+                )
+                res = c.execute(
+                    "INSERT OR IGNORE INTO queue (url, depth, discovered_from) VALUES (?, ?, ?)",
+                    (new_url, depth + 1, url),
+                )
+                if res.rowcount:
+                    new_links += 1
+
+    c.execute("UPDATE queue SET status='visited' WHERE url=?", (url,))
+    conn.commit()
+
+    return category, score, threat, new_links, leaks_found, kw_hits
+
+
 # ---------------- TOR READINESS ----------------
 def wait_for_tor(max_attempts=10, interval=5):
     for attempt in range(1, max_attempts + 1):
@@ -747,81 +911,9 @@ def crawl():
             log.info(f"[{cap_label}] Crawling: {url}  (depth={depth})")
 
             try:
-                driver.set_page_load_timeout(60)
-                driver.get(url)
-
-                WebDriverWait(driver, 20).until(
-                    EC.presence_of_element_located((By.TAG_NAME, "body"))
+                category, score, threat, new_links, leaks_found, kw_hits = process_single_url(
+                    conn, driver, url, depth
                 )
-
-                url_hash = hashlib.md5(url.encode()).hexdigest()[:12]
-                screenshot = os.path.join(DATA_DIR, f"page_{url_hash}.png")
-                driver.save_screenshot(screenshot)
-
-                # OCR + Classification
-                text = " ".join(ocr.readtext(screenshot, detail=0))
-                category, score, threat = analyze_text(text)
-
-                c.execute(
-                    "INSERT OR REPLACE INTO sites VALUES (?, ?, ?, ?, datetime('now'))",
-                    (url, category, score, int(threat)),
-                )
-
-                # Get HTML for deeper analysis
-                html_source = ""
-                try:
-                    html_source = driver.page_source
-                except Exception:
-                    pass
-
-                # Extract visible text from HTML (richer than OCR)
-                page_text = text
-                if html_source:
-                    try:
-                        soup_text = BeautifulSoup(html_source, "html.parser")
-                        visible_text = soup_text.get_text(separator=" ", strip=True)
-                        if len(visible_text) > len(text):
-                            page_text = visible_text
-                    except Exception:
-                        pass
-
-                # ── Data Leak Detection ──
-                leaks_found = process_leaks(conn, url, page_text)
-
-                # ── Keyword Monitoring ──
-                kw_hits = process_keywords(conn, url, page_text)
-
-                # ── Content Change Detection ──
-                check_content_change(conn, url, page_text, html_source)
-
-                # ── Threat Alerts ──
-                if threat and alerts.has_any_channel():
-                    channels = alerts.alert_threat(url, category, score)
-                    log_alert(conn, "threat", f"{category} ({score:.0%})", url, channels)
-
-                # ── Link Extraction ──
-                new_links = 0
-                if MAX_DEPTH == 0 or depth < MAX_DEPTH:
-                    soup = BeautifulSoup(html_source or driver.page_source, "html.parser")
-                    for a in soup.find_all("a", href=True):
-                        new_url = normalize_url(urljoin(url, a["href"]))
-                        parsed = urlparse(new_url)
-
-                        if parsed.scheme.lower() in ALLOWED_SCHEMES and is_onion(parsed.netloc):
-                            c.execute(
-                                "INSERT OR IGNORE INTO link_graph (source_url, target_url) VALUES (?, ?)",
-                                (url, new_url),
-                            )
-                            res = c.execute(
-                                "INSERT OR IGNORE INTO queue (url, depth, discovered_from) VALUES (?, ?, ?)",
-                                (new_url, depth + 1, url),
-                            )
-                            if res.rowcount:
-                                new_links += 1
-
-                c.execute("UPDATE queue SET status='visited' WHERE url=?", (url,))
-                conn.commit()
-
                 print_scan_result(scan_count, url, category, score, threat, depth, new_links, leaks_found, kw_hits)
 
                 consec_fail = 0
@@ -869,25 +961,114 @@ def crawl():
         except Exception as e:
             log.warning(f"Could not print summary: {e}")
 
-        log.info("Cleaning up...")
+        log.info("Cleaning up browser...")
         if driver:
             try:
                 driver.quit()
             except Exception:
                 pass
-        if conn:
-            conn.close()
-        log.info("Shutdown complete.")
+            driver = None
 
-        # Keep alive for dashboard after crawl ends
+        # Keep alive for dashboard — watch queue for new submissions
         if ENABLE_API:
-            log.info(f"Dashboard still running at http://localhost:{API_PORT}")
-            log.info("Press Ctrl+C to exit.")
+            log.info(f"Dashboard running at http://localhost:{API_PORT}")
+            log.info("Waiting for new URL submissions via dashboard...")
             try:
                 while True:
-                    time.sleep(60)
+                    time.sleep(10)
+                    try:
+                        if not conn or not hasattr(conn, 'cursor'):
+                            conn = sqlite3.connect(DB_PATH)
+                            conn.execute("PRAGMA journal_mode=WAL")
+                        c = conn.cursor()
+                        pending = c.execute("SELECT COUNT(*) FROM queue WHERE status='pending'").fetchone()[0]
+                    except Exception:
+                        pending = 0
+
+                    if pending > 0:
+                        log.info(f"\u2139 {pending} new URL(s) in queue — resuming crawl...")
+                        crawler_state["status"] = "running"
+                        crawler_state["consec_fail"] = 0
+
+                        # Get a fresh browser
+                        if not driver:
+                            try:
+                                driver = get_browser()
+                            except Exception as e:
+                                log.error(f"Cannot start browser: {e}")
+                                crawler_state["status"] = "finished"
+                                continue
+
+                        local_fail = 0
+                        while True:
+                            try:
+                                c.execute("SELECT url, depth FROM queue WHERE status='pending' LIMIT 1")
+                                row = c.fetchone()
+                            except Exception:
+                                break
+                            if not row:
+                                break
+
+                            url, depth = row
+                            crawler_state["current_url"] = url
+                            scan_count += 1
+                            crawler_state["scan_count"] = scan_count
+
+                            url_scheme = urlparse(url).scheme.lower()
+                            if url_scheme not in ALLOWED_SCHEMES:
+                                c.execute("UPDATE queue SET status='failed' WHERE url=?", (url,))
+                                conn.commit()
+                                continue
+
+                            log.info(f"[{scan_count}] Crawling (submitted): {url}  (depth={depth})")
+
+                            try:
+                                category, score, threat, new_links, leaks_found, kw_hits = process_single_url(
+                                    conn, driver, url, depth
+                                )
+                                print_scan_result(scan_count, url, category, score, threat, depth, new_links, leaks_found, kw_hits)
+                                local_fail = 0
+                                smart_delay()
+
+                            except Exception as e:
+                                c.execute("UPDATE queue SET status='failed', retries=retries+1 WHERE url=?", (url,))
+                                conn.commit()
+                                log.warning(f"Failed on {url}: {e}")
+                                local_fail += 1
+
+                                try:
+                                    driver.title
+                                except Exception:
+                                    log.warning("Browser crashed, restarting...")
+                                    try:
+                                        driver.quit()
+                                    except Exception:
+                                        pass
+                                    driver = get_browser()
+
+                                if local_fail >= 5:
+                                    log.warning("Too many consecutive failures in submission batch, pausing.")
+                                    break
+
+                        crawler_state["status"] = "finished"
+                        crawler_state["current_url"] = None
+
+                        # Release browser memory between batches
+                        if driver:
+                            try:
+                                driver.quit()
+                            except Exception:
+                                pass
+                            driver = None
+
+                        log.info("Submission queue drained. Waiting for more...")
+
             except (KeyboardInterrupt, SystemExit):
                 log.info("Exiting.")
+        else:
+            if conn:
+                conn.close()
+            log.info("Shutdown complete.")
 
 
 if __name__ == "__main__":

@@ -59,8 +59,23 @@ _RE_SHA1   = re.compile(r"\b[a-fA-F0-9]{40}\b")
 _RE_SHA256 = re.compile(r"\b[a-fA-F0-9]{64}\b")
 _RE_BCRYPT = re.compile(r"\$2[aby]?\$\d{2}\$[./A-Za-z0-9]{53}")
 
-# Generic API key / token  (long hex or base64  strings ≥ 32 chars)
-_RE_API_KEY = re.compile(r"\b[A-Za-z0-9+/=_\-]{32,128}\b")
+# Generic API key / token — much stricter: must have a recognizable prefix or structure
+# Matches common formats: sk_live_xxx, pk_test_xxx, AKIA..., ghp_..., glpat-..., xox[bpras]-..., etc.
+_RE_API_KEY = re.compile(
+    r"\b(?:"
+    r"(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{20,100}"           # Stripe keys
+    r"|AKIA[0-9A-Z]{16}"                                         # AWS Access Key
+    r"|ghp_[A-Za-z0-9]{36,}"                                     # GitHub PAT
+    r"|gho_[A-Za-z0-9]{36,}"                                     # GitHub OAuth
+    r"|glpat-[A-Za-z0-9\-]{20,}"                                 # GitLab PAT
+    r"|xox[bpras]-[A-Za-z0-9\-]{10,}"                            # Slack tokens
+    r"|ya29\.[A-Za-z0-9_\-]{30,}"                                # Google OAuth
+    r"|AIza[A-Za-z0-9_\-]{35}"                                   # Google API Key
+    r"|sk-[A-Za-z0-9]{20,}"                                      # OpenAI / generic
+    r"|SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}"              # SendGrid
+    r"|[a-f0-9]{32}-us\d{1,2}"                                   # Mailchimp
+    r")\b"
+)
 
 # IPv4
 _RE_IPV4 = re.compile(
@@ -73,15 +88,6 @@ _RE_IPV4 = re.compile(
 
 # Minimum text length to bother scanning
 _MIN_TEXT = 10
-
-# Words that are common in normal pages and cause false-positive API-key matches
-_API_KEY_BLOCKLIST = {
-    "abcdefghijklmnopqrstuvwxyz",
-    "0123456789abcdef",
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-    "undefined",
-}
-
 
 def _dedup(matches: list) -> list:
     """Remove duplicates while preserving order."""
@@ -151,6 +157,10 @@ def scan_text(text: str) -> List[Tuple[str, str]]:
             results.append(("md5_hash", m))
     for m in _RE_BCRYPT.findall(text):
         results.append(("bcrypt_hash", m))
+
+    # API keys / tokens  (regex is strict — specific known formats only)
+    for m in _RE_API_KEY.findall(text):
+        results.append(("api_key", m))
 
     # IPv4
     for m in _RE_IPV4.findall(text):

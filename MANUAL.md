@@ -53,9 +53,24 @@ Once the crawler starts, a live web dashboard is available at **http://localhost
 
 ---
 
+## Gemini API Key (Optional)
+
+For enhanced AI classification, add your Google Gemini API key:
+
+```bash
+cp .env.example .env
+# Edit .env and set GEMINI_API_KEY=your-key-here
+```
+
+Without a key, DarkAI falls back to the local HuggingFace DistilBART model automatically.
+
+---
+
 ## Change Seed URL
 
-Edit `docker-compose.yml`:
+By default, `SEED_URL` is empty — submit URLs via the dashboard instead.
+
+To auto-start crawling, edit `docker-compose.yml`:
 
 ```yaml
 SEED_URL: "http://your-onion-address.onion"
@@ -203,7 +218,7 @@ curl -o export.csv  http://localhost:5000/api/export/csv
 
 | Problem | Fix |
 |---------|-----|
-| Container exits immediately | Check `SEED_URL` is set in `docker-compose.yml` |
+| Container exits immediately | Check Docker logs: `docker logs sentinel-ai` |
 | `Cannot connect to Docker daemon` | Start Docker Desktop |
 | `Tor connection refused` | Restart: `docker compose restart sentinel-ai` |
 | Seed "already in queue" | Delete DB first (see Rerun section) |

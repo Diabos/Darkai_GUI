@@ -36,7 +36,8 @@ services:
           memory: 4g
     environment:
       TOR_PROXY: socks5://tor-service:9050
-      SEED_URL: "http://juhanurmihxlp77nkq76byazcldy2hlmovfu2epvl5ankdibsot4csyd.onion"
+      SEED_URL: ""
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       MAX_DEPTH: "0"
       MAX_SITES: "0"
       CRAWL_DELAY: "5"
@@ -58,4 +59,5 @@ services:
 
 volumes:
   model-cache-hf:
+  model-cache-ocr:
   model-cache-ocr:

@@ -50,6 +50,12 @@ def _is_rate_limited(msg_key: str) -> bool:
     if now - last < ALERT_COOLDOWN:
         return True
     _recent_alerts[msg_key] = now
+    # Periodic cleanup: remove entries older than 2x cooldown to prevent unbounded growth
+    if len(_recent_alerts) > 500:
+        cutoff = now - (ALERT_COOLDOWN * 2)
+        stale = [k for k, v in _recent_alerts.items() if v < cutoff]
+        for k in stale:
+            del _recent_alerts[k]
     return False
 
 

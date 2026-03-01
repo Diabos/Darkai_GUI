@@ -279,6 +279,7 @@ def api_keywords_add():
     keyword = (data.get("keyword") or "").strip()
     if not keyword:
         return jsonify({"error": "keyword is required"}), 400
+    conn = None
     try:
         conn = sqlite3.connect(DB_PATH, timeout=5)
         conn.execute(
@@ -286,22 +287,27 @@ def api_keywords_add():
             (keyword,)
         )
         conn.commit()
-        conn.close()
         return jsonify({"status": "added", "keyword": keyword}), 201
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+    finally:
+        if conn:
+            conn.close()
 
 
 @app.route("/api/keywords/<int:kid>", methods=["DELETE"])
 def api_keywords_delete(kid):
+    conn = None
     try:
         conn = sqlite3.connect(DB_PATH, timeout=5)
         conn.execute("DELETE FROM keywords WHERE id=?", (kid,))
         conn.commit()
-        conn.close()
         return jsonify({"status": "deleted"})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+    finally:
+        if conn:
+            conn.close()
 
 
 @app.route("/api/keyword-hits")
@@ -406,13 +412,17 @@ def api_search(conn):
     if not q or len(q) < 2:
         return jsonify({"error": "Query too short (min 2 chars)"}), 400
 
+    # Escape LIKE wildcards in the query to prevent wildcard injection
+    q_escaped = q.replace("%", "\\%").replace("_", "\\_")
+    like_param = f"%{q_escaped}%"
+
     results = []
     c = conn.cursor()
 
     # Search sites by URL
     url_matches = c.execute(
-        "SELECT url, category, score, is_threat, scanned_at FROM sites WHERE url LIKE ? LIMIT 50",
-        (f"%{q}%",)
+        "SELECT url, category, score, is_threat, scanned_at FROM sites WHERE url LIKE ? ESCAPE '\\' LIMIT 50",
+        (like_param,)
     ).fetchall()
     for r in url_matches:
         results.append({"type": "site", **dict(r)})
@@ -420,8 +430,8 @@ def api_search(conn):
     # Search page content
     try:
         content_matches = c.execute(
-            "SELECT url, SUBSTR(text_content, 1, 300) as preview FROM page_content WHERE text_content LIKE ? LIMIT 50",
-            (f"%{q}%",)
+            "SELECT url, SUBSTR(text_content, 1, 300) as preview FROM page_content WHERE text_content LIKE ? ESCAPE '\\' LIMIT 50",
+            (like_param,)
         ).fetchall()
         for r in content_matches:
             results.append({"type": "content", "url": r["url"], "preview": r["preview"]})
@@ -431,8 +441,8 @@ def api_search(conn):
     # Search leaks
     try:
         leak_matches = c.execute(
-            "SELECT url, leak_type, leak_value FROM leaks WHERE leak_value LIKE ? LIMIT 50",
-            (f"%{q}%",)
+            "SELECT url, leak_type, leak_value FROM leaks WHERE leak_value LIKE ? ESCAPE '\\' LIMIT 50",
+            (like_param,)
         ).fetchall()
         for r in leak_matches:
             results.append({"type": "leak", **dict(r)})
@@ -450,13 +460,28 @@ def api_search(conn):
 def api_submit_url():
     data = request.get_json(silent=True) or {}
     url = (data.get("url") or "").strip()
-    depth = int(data.get("depth", 0))
+
+    try:
+        depth = max(0, int(data.get("depth", 0)))
+    except (ValueError, TypeError):
+        depth = 0
 
     if not url:
         return jsonify({"error": "url is required"}), 400
     if not url.endswith(".onion") and ".onion/" not in url:
         return jsonify({"error": "Only .onion URLs are accepted"}), 400
 
+    # Validate URL scheme
+    from urllib.parse import urlparse, urlunparse
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https"):
+        return jsonify({"error": "Only http/https URLs are accepted"}), 400
+
+    # Normalize URL to avoid duplicates (strip trailing slash, fragment)
+    norm_path = parsed.path.rstrip("/") or "/"
+    url = urlunparse((parsed.scheme, parsed.netloc, norm_path, parsed.params, parsed.query, ""))
+
+    conn = None
     try:
         conn = sqlite3.connect(DB_PATH, timeout=5)
         conn.execute(
@@ -464,10 +489,12 @@ def api_submit_url():
             (url, depth)
         )
         conn.commit()
-        conn.close()
         return jsonify({"status": "queued", "url": url}), 201
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+    finally:
+        if conn:
+            conn.close()
 
 
 # ──────────────────────────────────────────────
@@ -476,20 +503,28 @@ def api_submit_url():
 
 @app.route("/api/screenshot/<url_hash>")
 def api_screenshot(url_hash):
+    # Validate hash contains only hex characters to prevent path traversal
+    if not url_hash or not all(c in '0123456789abcdefABCDEF' for c in url_hash):
+        return jsonify({"error": "Invalid hash"}), 400
     path = os.path.join(DATA_DIR, f"page_{url_hash}.png")
+    # Double-check resolved path is within DATA_DIR
+    if not os.path.realpath(path).startswith(os.path.realpath(DATA_DIR)):
+        return jsonify({"error": "Access denied"}), 403
     if not os.path.isfile(path):
         return jsonify({"error": "Screenshot not found"}), 404
     return send_file(path, mimetype="image/png")
 
 
 @app.route("/api/screenshot-by-url")
-@db_read
-def api_screenshot_by_url(conn):
+def api_screenshot_by_url():
     url = request.args.get("url", "")
     if not url:
         return jsonify({"error": "url parameter required"}), 400
     url_hash = hashlib.md5(url.encode()).hexdigest()[:12]
     path = os.path.join(DATA_DIR, f"page_{url_hash}.png")
+    # Ensure resolved path stays within DATA_DIR
+    if not os.path.realpath(path).startswith(os.path.realpath(DATA_DIR)):
+        return jsonify({"error": "Access denied"}), 403
     if not os.path.isfile(path):
         return jsonify({"error": "Screenshot not found"}), 404
     return send_file(path, mimetype="image/png")
@@ -597,6 +632,52 @@ def api_alerts_history(conn):
         return jsonify({"alerts": [dict(r) for r in rows]})
     except sqlite3.OperationalError:
         return jsonify({"alerts": []})
+
+
+# ──────────────────────────────────────────────
+#  API: Purge Data
+# ──────────────────────────────────────────────
+
+@app.route("/api/data/purge", methods=["POST"])
+def api_purge_data():
+    """Delete ALL crawl data: DB tables + screenshot files."""
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_PATH, timeout=10)
+        tables = ["sites", "queue", "link_graph", "page_content",
+                  "leaks", "keyword_hits", "scan_sessions", "alert_log"]
+        for t in tables:
+            try:
+                conn.execute(f"DELETE FROM {t}")
+            except sqlite3.OperationalError:
+                pass
+        conn.commit()
+        conn.close()
+        conn = None
+
+        # Delete screenshot files
+        import glob
+        for f in glob.glob(os.path.join(DATA_DIR, "page_*.png")):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+
+        # Delete report file
+        report = os.path.join(DATA_DIR, "report.txt")
+        if os.path.isfile(report):
+            try:
+                os.remove(report)
+            except OSError:
+                pass
+
+        log.info("All crawl data purged via dashboard.")
+        return jsonify({"status": "purged", "tables_cleared": tables}), 200
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    finally:
+        if conn:
+            conn.close()
 
 
 # ──────────────────────────────────────────────
