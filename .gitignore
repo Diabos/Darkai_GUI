@@ -24,6 +24,3 @@ __pycache__/
 # OS
 .DS_Store
 Thumbs.db
-
-# report (generated at runtime)
-report.txt
